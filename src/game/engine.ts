@@ -111,6 +111,7 @@ import {
   ZoneEntity,
   createBotActor,
   setBotRenderLod,
+  releaseBotActor,
   setBotShadow,
   createDefenseCore,
   createDominationZone,
@@ -119,6 +120,7 @@ import {
   createIntelNode,
   createSupplyCrate,
 } from './entities';
+import { SHADOW_ONLY_LAYER } from './shadowProxy';
 import { tx } from '../i18n';
 
 interface Projectile {
@@ -715,6 +717,8 @@ export class WireframeFpsEngine {
     this.keyLight.position.set(78, 115, 68);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.set(2048, 2048);
+    // Bots and static scenery cast their shadows from shadow-only meshes on their own layer.
+    this.keyLight.shadow.camera.layers.enable(SHADOW_ONLY_LAYER);
     this.keyLight.shadow.camera.near = 5;
     this.keyLight.shadow.camera.far = 300;
     this.keyLight.shadow.camera.left = -140;
@@ -1357,7 +1361,7 @@ export class WireframeFpsEngine {
 
   private clearDynamicEntities(): void {
     for (const b of this.bots) {
-      this.scene.remove(b.group);
+      releaseBotActor(b);
     }
     this.bots = [];
     this.navQueue = [];
@@ -7247,7 +7251,7 @@ export class WireframeFpsEngine {
           for (const b of [...this.bots]) {
             if (b.remoteCid && !n.roster.some((r) => r.cid === b.remoteCid)) {
               this.pushKillFeed(tx(`${this.netName(b.id)} が退出しました`, `${this.netName(b.id)} left`), false, b.team === 'ally');
-              this.scene.remove(b.group);
+              releaseBotActor(b);
               this.bots.splice(this.bots.indexOf(b), 1);
               n.remote.delete(b.remoteCid);
             }
@@ -7255,7 +7259,7 @@ export class WireframeFpsEngine {
         }
         for (const [id, av] of n.avatars) {
           if (id.startsWith('p:') && !n.roster.some((r) => 'p:' + r.cid === id)) {
-            this.scene.remove(av.group);
+            releaseBotActor(av);
             n.avatars.delete(id);
             n.remote.delete(id.slice(2));
           }
@@ -7266,7 +7270,7 @@ export class WireframeFpsEngine {
     this.startGame(start.settings.mode, start.settings.map, primaryId);
     if (this.net.role === 'client') {
       // the host's bots are drawn from snapshots; nothing is simulated here
-      for (const b of this.bots) this.scene.remove(b.group);
+      for (const b of this.bots) releaseBotActor(b);
       this.bots = [];
       if (this.mode === 'ctf' && this.net.myTeam === 1) this.netMirrorCtf();
       if (this.net.myTeam === 1) {
@@ -7300,7 +7304,7 @@ export class WireframeFpsEngine {
       if (toMenu && this.phase !== 'menu') this.returnToMenu();
       return;
     }
-    for (const av of n.avatars.values()) this.scene.remove(av.group);
+    for (const av of n.avatars.values()) releaseBotActor(av);
     n.session.game = {};
     this.net = null;
     if (toMenu) this.returnToMenu();
@@ -7596,7 +7600,7 @@ export class WireframeFpsEngine {
     const localTeam: 'ally' | 'enemy' = st.team === (n.role === 'host' ? 0 : n.myTeam) ? 'ally' : 'enemy';
     const weapon = (['carbine', 'smg', 'dmr', 'shotgun', 'lmg'].includes(st.w) ? st.w : 'carbine') as BotWeaponId;
     if (av && (av.team !== localTeam || av.weapon !== weapon)) {
-      this.scene.remove(av.group);
+      releaseBotActor(av);
       n.avatars.delete(st.id);
       av = undefined;
     }
@@ -7650,7 +7654,7 @@ export class WireframeFpsEngine {
     const id = 'p:' + r.cid;
     const old = this.bots.find((b) => b.id === id);
     if (old) {
-      this.scene.remove(old.group);
+      releaseBotActor(old);
       this.bots.splice(this.bots.indexOf(old), 1);
     }
     const rep = n.remote.get(r.cid)?.s;
@@ -8134,7 +8138,7 @@ export class WireframeFpsEngine {
     }
     for (const [id, av] of n.avatars) {
       if (!seen.has(id)) {
-        this.scene.remove(av.group);
+        releaseBotActor(av);
         n.avatars.delete(id);
       }
     }

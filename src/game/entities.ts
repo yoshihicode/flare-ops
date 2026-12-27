@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Stance } from './types';
 import { WireframePalette } from './materials';
 import { computeBodyPose } from './hitboxes';
+import { SHADOW_ONLY_LAYER } from './shadowProxy';
 
 export type BotTacticalRole = 'pointman' | 'supporter' | 'flanker' | 'rear_guard';
 
@@ -213,8 +214,10 @@ export interface BotActor {
   rightForearm: THREE.Group;
   rifleGroup: THREE.Group;
   upperBody: THREE.Group;
-  /** Render LOD: lodGroups[level] holds that level's merged meshes (see setBotRenderLod). */
-  lodGroups: [THREE.Group[], THREE.Group[], THREE.Group[]];
+  /** Render LOD: lodGroups[level] holds that level's skinned meshes (see setBotRenderLod). */
+  lodGroups: [THREE.Object3D[], THREE.Object3D[], THREE.Object3D[]];
+  /** Shadow-only skinned mesh (layer SHADOW_ONLY_LAYER, seen by the sun's shadow camera only). */
+  shadowMesh: THREE.Object3D;
   lodLevel: 0 | 1 | 2;
   castsShadow: boolean;
   position: THREE.Vector3;
@@ -309,9 +312,9 @@ export interface BotActor {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bot render model: parts are declared once in BOT_PARTS and baked into merged meshes per
-// (bone, material) at three levels of detail. Shared, cached geometry; the skeleton groups the
-// animation code drives are unchanged.
+// Bot render model: parts are declared once in BOT_PARTS and baked, per material, into one skinned
+// mesh that spans the whole body (every vertex rigidly bound to its bone), at three levels of detail.
+// Shared, cached geometry; the skeleton groups the animation code drives are the bones.
 // ---------------------------------------------------------------------------------------------
 
 export type BotBone = 'pelvis' | 'upperBody' | 'head' | 'arm' | 'forearm' | 'rifle' | 'leg' | 'knee';
@@ -606,44 +609,59 @@ function partMatrix(p: BotPart): THREE.Matrix4 {
   return m;
 }
 
-/** Merged geometry of every part of `bone` using `mat` at a detail level (cached, shared by all bots). */
 function partsOf(bone: BotBone, weapon: BotWeaponId): BotPart[] {
   return BOT_PARTS.filter((p) => p.bone === bone && (!p.weapon || p.weapon === weapon));
 }
 
-function mergedBotGeo(bone: BotBone, mat: BotMat, detail: 0 | 1, weapon: BotWeaponId): THREE.BufferGeometry | null {
-  const key = `${detail}|${bone}|${mat}|${bone === 'rifle' ? weapon : ''}`;
-  const hit = botGeoCache.get(key);
-  if (hit) return hit;
-  const parts = partsOf(bone, weapon).filter((p) => p.mat === mat);
-  if (parts.length === 0) return null;
-  const geos = parts.map((p) => makeBotPartGeo(p.geo, detail).applyMatrix4(partMatrix(p)));
-  const merged = mergeGeometries(geos, false)!;
-  merged.computeBoundingSphere();
-  geos.forEach((g) => g.dispose());
-  botGeoCache.set(key, merged);
-  return merged;
-}
+/** Bones of the skinned model, in skin-index order: [bone kind, index within that kind]. */
+const BOT_SKIN_BONES: ReadonlyArray<readonly [BotBone, number]> = [
+  ['pelvis', 0], ['upperBody', 0], ['head', 0], ['arm', 0], ['arm', 1], ['forearm', 0], ['forearm', 1],
+  ['rifle', 0], ['leg', 0], ['leg', 1], ['knee', 0], ['knee', 1],
+];
 
-/** Far LOD: every part of a bone in one geometry, coloured per vertex (one draw call per bone). */
-function farBotGeo(bone: BotBone, team: 'ally' | 'enemy', weapon: BotWeaponId): THREE.BufferGeometry {
-  const key = `far|${bone}|${team}|${bone === 'rifle' ? weapon : ''}`;
-  const hit = botGeoCache.get(key);
-  if (hit) return hit;
+
+
+/** Bot-local bounds used for frustum culling (covers standing, prone and the death fall). */
+const BOT_BOUNDS = new THREE.Sphere(new THREE.Vector3(0, 0.8, 0), 1.8);
+
+/**
+ * One skinned geometry for the whole body: the parts chosen by `pick` on every bone, each placed in its
+ * bone's frame and bound to that bone with weight 1 (cached, shared by all bots with the same weapon).
+ * `colors` bakes a flat per-material colour into the vertices (far model).
+ */
+function skinnedBotGeo(
+  key: string,
+  detail: 0 | 1 | 2,
+  weapon: BotWeaponId,
+  pick: (p: BotPart) => boolean,
+  colors?: Record<BotMat, number>
+): THREE.BufferGeometry | null {
+  const cacheKey = `${key}|${detail}|${weapon}`;
+  if (botGeoCache.has(cacheKey)) return botGeoCache.get(cacheKey)!;
   const c = new THREE.Color();
-  const geos = partsOf(bone, weapon).map((p) => {
-    const g = makeBotPartGeo(p.geo, 2).applyMatrix4(partMatrix(p));
-    c.setHex(BOT_FAR_COLORS[team][p.mat]);
-    const n = g.getAttribute('position').count;
-    const col = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    return g;
+  const geos: THREE.BufferGeometry[] = [];
+  BOT_SKIN_BONES.forEach(([bone], boneIndex) => {
+    for (const p of partsOf(bone, weapon)) {
+      if (!pick(p)) continue;
+      const g = makeBotPartGeo(p.geo, detail).applyMatrix4(partMatrix(p));
+      const n = g.getAttribute('position').count;
+      const skinIndex = new Uint16Array(n * 4);
+      const skinWeight = new Float32Array(n * 4);
+      for (let i = 0; i < n; i++) { skinIndex[i * 4] = boneIndex; skinWeight[i * 4] = 1; }
+      g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndex, 4));
+      g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeight, 4));
+      if (colors) {
+        c.setHex(colors[p.mat]);
+        const col = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+        g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      }
+      geos.push(g);
+    }
   });
-  const merged = mergeGeometries(geos, false)!;
-  merged.computeBoundingSphere();
+  const merged = geos.length ? mergeGeometries(geos, false) : null;
   geos.forEach((g) => g.dispose());
-  botGeoCache.set(key, merged);
+  botGeoCache.set(cacheKey, merged as THREE.BufferGeometry);
   return merged;
 }
 
@@ -665,47 +683,58 @@ function botSkinMaterial(team: 'ally' | 'enemy'): THREE.MeshStandardMaterial {
 }
 
 const BOT_MATS: BotMat[] = ['bdu', 'rig', 'boot', 'visor', 'gun', 'polymer', 'skin'];
+const IDENTITY = new THREE.Matrix4();
+
+function skinnedMesh(geo: THREE.BufferGeometry, mat: THREE.Material, skeleton: THREE.Skeleton): THREE.SkinnedMesh {
+  const mesh = new THREE.SkinnedMesh(geo, mat);
+  // Vertices are already in their bone's frame and the bones' inverses are identity, so a vertex ends up
+  // at boneWorld × position wherever the mesh sits; the mesh only needs bounds for culling.
+  mesh.bind(skeleton, IDENTITY);
+  mesh.boundingSphere = BOT_BOUNDS.clone();
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  return mesh;
+}
 
 /**
- * Attach the three LOD variants of the model under each bone group. Returns, per LOD level, the
- * container groups so setBotRenderLod can switch them. Level 0 is visible initially.
+ * Build the bot's render meshes under `root`: per detail level one skinned mesh per material (near, mid),
+ * one vertex-coloured skinned mesh (far), and one shadow-only skinned mesh of the shadow-casting parts.
+ * Returns the meshes per LOD level (level 0 visible initially) and the shadow mesh.
  */
 function attachBotLodMeshes(
+  root: THREE.Group,
   bones: Record<BotBone, THREE.Group[]>,
   team: 'ally' | 'enemy',
   palette: WireframePalette,
   weapon: BotWeaponId
-): [THREE.Group[], THREE.Group[], THREE.Group[]] {
-  const out: [THREE.Group[], THREE.Group[], THREE.Group[]] = [[], [], []];
+): { levels: [THREE.Object3D[], THREE.Object3D[], THREE.Object3D[]]; shadowMesh: THREE.Object3D } {
   if (!botFarMaterial) botFarMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0.05 });
-  for (const bone of Object.keys(bones) as BotBone[]) {
-    for (const boneGroup of bones[bone]) {
-      for (const detail of [0, 1] as const) {
-        const holder = new THREE.Group();
-        holder.visible = detail === 0;
-        for (const mat of BOT_MATS) {
-          const geo = mergedBotGeo(bone, mat, detail, weapon);
-          if (!geo) continue;
-          const mesh = new THREE.Mesh(geo, botMaterial(mat, team, palette));
-          const caster = partsOf(bone, weapon).some((p) => p.mat === mat && p.shadow);
-          mesh.userData.shadowCaster = caster;
-          mesh.castShadow = caster;
-          mesh.receiveShadow = false;
-          holder.add(mesh);
-        }
-        boneGroup.add(holder);
-        out[detail].push(holder);
-      }
-      const far = new THREE.Group();
-      far.visible = false;
-      const farMesh = new THREE.Mesh(farBotGeo(bone, team, weapon), botFarMaterial);
-      farMesh.castShadow = false;
-      far.add(farMesh);
-      boneGroup.add(far);
-      out[2].push(far);
+  // Any Object3D works as a skeleton bone (only its matrixWorld is read).
+  const boneObjs = BOT_SKIN_BONES.map(([bone, i]) => bones[bone][i]) as unknown as THREE.Bone[];
+  const skeleton = new THREE.Skeleton(boneObjs, boneObjs.map(() => new THREE.Matrix4()));
+  const levels: [THREE.Object3D[], THREE.Object3D[], THREE.Object3D[]] = [[], [], []];
+  for (const detail of [0, 1] as const) {
+    for (const mat of BOT_MATS) {
+      const geo = skinnedBotGeo(`m:${mat}`, detail, weapon, (p) => p.mat === mat);
+      if (!geo) continue;
+      const mesh = skinnedMesh(geo, botMaterial(mat, team, palette), skeleton);
+      mesh.visible = detail === 0;
+      root.add(mesh);
+      levels[detail].push(mesh);
     }
   }
-  return out;
+  const far = skinnedMesh(skinnedBotGeo(`far:${team}`, 2, weapon, () => true, BOT_FAR_COLORS[team])!, botFarMaterial, skeleton);
+  far.visible = false;
+  root.add(far);
+  levels[2].push(far);
+
+  // Shadow casters: every part sharing a bone and material with a part marked `shadow` (as before merging).
+  const casts = (p: BotPart) => partsOf(p.bone, weapon).some((q) => q.mat === p.mat && q.shadow);
+  const shadowMesh = skinnedMesh(skinnedBotGeo('shadow', 0, weapon, casts)!, botFarMaterial, skeleton);
+  shadowMesh.layers.set(SHADOW_ONLY_LAYER);
+  shadowMesh.castShadow = true;
+  root.add(shadowMesh);
+  return { levels, shadowMesh };
 }
 
 /** Show one LOD level of a bot's model. */
@@ -716,15 +745,17 @@ export function setBotRenderLod(bot: BotActor, level: 0 | 1 | 2): void {
   bot.lodLevel = level;
 }
 
-/** Turn shadow casting of a bot's near / mid meshes on or off. */
+/** Take a bot's model out of the scene and free its skeleton's GPU data (the geometry is shared and kept). */
+export function releaseBotActor(bot: BotActor): void {
+  bot.group.removeFromParent();
+  (bot.shadowMesh as THREE.SkinnedMesh).skeleton?.dispose();
+}
+
+/** Turn the bot's shadow on or off. */
 export function setBotShadow(bot: BotActor, on: boolean): void {
   if (bot.castsShadow === on) return;
   bot.castsShadow = on;
-  for (const level of [0, 1] as const) {
-    for (const holder of bot.lodGroups[level]) {
-      for (const m of holder.children) (m as THREE.Mesh).castShadow = on && Boolean(m.userData.shadowCaster);
-    }
-  }
+  bot.shadowMesh.visible = on;
 }
 
 export function createBotActor(
@@ -786,7 +817,7 @@ export function createBotActor(
     leg: [leftLegRig.leg, rightLegRig.leg],
     knee: [leftLegRig.knee, rightLegRig.knee],
   };
-  const lodGroups = attachBotLodMeshes(bones, team, palette, weapon);
+  const { levels: lodGroups, shadowMesh } = attachBotLodMeshes(group, bones, team, palette, weapon);
 
   // Start in the ready stance (rifle held, elbows bent) so a bot never shows straight arms before its
   // first animation update, e.g. during the deployment countdown.
@@ -840,6 +871,7 @@ export function createBotActor(
     rifleGroup,
     upperBody,
     lodGroups,
+    shadowMesh,
     lodLevel: 0,
     castsShadow: true,
     position: spawnPos.clone(),

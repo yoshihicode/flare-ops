@@ -1,5 +1,5 @@
 /**
- * Layout of the metropolis map (大都市): a 200m × 200m Nishi-Shinjuku-style block with four heights —
+ * Layout of the metropolis map (大都市): a 200m × 200m city block among skyscrapers with four heights —
  * an underground station, the streets and park, the floors of five enterable buildings, and an
  * elevated expressway. Coordinates in metres, north = −Z, east = +X.
  *

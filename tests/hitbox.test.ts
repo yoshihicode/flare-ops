@@ -92,14 +92,15 @@ for (const [stance, moving, phase, ads, reload = null, looting = false] of CASES
     let total = 0, inside = 0;
     const v = new THREE.Vector3();
     const tol = 0.05;
+    // The visible near model: skinned meshes whose vertices follow their bone (shadow-only mesh excluded).
     bot.group.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (!m.isMesh || !m.visible || !m.parent?.visible) return;
-      let p: THREE.Object3D | null = m;
-      while (p) { if (p === bot.rifleGroup) return; p = p.parent; } // the rifle cannot be shot
+      const m = o as THREE.SkinnedMesh;
+      if (!m.isSkinnedMesh || !m.visible || m === bot.shadowMesh) return;
       const pos = m.geometry.getAttribute('position');
+      const skin = m.geometry.getAttribute('skinIndex');
       for (let i = 0; i < pos.count; i++) {
-        v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+        if (m.skeleton.bones[skin.getX(i)] === (bot.rifleGroup as unknown)) continue; // the rifle cannot be shot
+        m.applyBoneTransform(i, v.fromBufferAttribute(pos, i)).applyMatrix4(m.matrixWorld);
         total++;
         for (const h of boxes) {
           const abx = h.bx - h.ax, aby = h.by - h.ay, abz = h.bz - h.az;

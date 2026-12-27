@@ -188,7 +188,7 @@ export const MAP_CATALOG: MapMetadata[] = [
   {
     id: 'metropolis',
     name: tx('大都市', 'Metropolis'),
-    subtitle: 'Nishi-Shinjuku Block',
+    subtitle: 'City Block',
     elevationRange: tx('-5.0m ～ +10.8m', '-5.0 m to +10.8 m'),
     summary: tx('超高層ビルに囲まれた200m四方の街区。入れるビル4棟（オフィス・集合住宅・立体駐車場・商業棟）、地下駅、都市高速の高架、中央公園が立体的につながる市街戦マップ。', 'A 200 m city block among skyscrapers: four enterable buildings (offices, apartments, a parking garage, a mall), an underground station, an elevated expressway and a central park, all connected in 3D.'),
   },

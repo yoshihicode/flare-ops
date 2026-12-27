@@ -1,5 +1,5 @@
 /**
- * 大都市 (metropolis): a 200m Nishi-Shinjuku-style block — five enterable buildings, an underground
+ * 大都市 (metropolis): a 200m city block — five enterable buildings, an underground
  * station, an elevated expressway and a central park, ringed by facade-only towers and street trees.
  * Layout numbers live in metropolisLayout.ts (shared with the minimap and tests).
  *

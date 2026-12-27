@@ -17,6 +17,7 @@ import { subwayGroundHeight } from './subwayLayout';
 import { plantGroundHeight } from './plantLayout';
 import { villageGroundHeight } from './villageLayout';
 import { METRO_PARK, metroGroundHeight } from './metropolisLayout';
+import { buildStaticShadowProxies } from './shadowProxy';
 
 export interface SupplyPoint {
   id: string;
@@ -617,7 +618,7 @@ export function buildWorldMap(palette: WireframePalette, mapId: MapId = 'valley'
       addRamp,
     });
   } else if (mapId === 'metropolis') {
-    // MAP 4: METROPOLIS — 200m Nishi-Shinjuku-style block (see maps/metropolis.ts)
+    // MAP 4: METROPOLIS — 200m city block (see maps/metropolis.ts)
     anchors = buildMetropolis({
       palette,
       group,
@@ -1220,6 +1221,13 @@ export function buildWorldMap(palette: WireframePalette, mapId: MapId = 'valley'
   registerSpatialGrid(sightOccluders, gridHalfExtent, gridCellSize);
   registerWalkableGrid(walkables, gridHalfExtent, gridCellSize);
   const conceal = new ConcealGrid(Math.max(gridHalfExtent, 160), 2, sightOccluders, concealAreas, grassXZ);
+
+  // Static scenery: shadows from a few merged shadow-only meshes (see shadowProxy.ts).
+  for (const proxy of buildStaticShadowProxies(group)) {
+    disposableGeos.push(proxy.geometry);
+    const mat = proxy.material as THREE.Material;
+    if (mat.userData.ownedByShadowProxy) disposableMats.push(mat);
+  }
 
   return {
     mapId,

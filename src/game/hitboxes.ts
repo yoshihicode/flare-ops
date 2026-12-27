@@ -96,6 +96,16 @@ export interface BodyPose {
   rifleRx: number;
 }
 
+/**
+ * Arm angles [rx, ry, rz, forearm rx] for the shouldered rifle (rifle at x 0.06, y 0.60, z 0.24 in the upper
+ * body's frame, held level). Solved offline so the right palm sits on the grip and the left palm under the
+ * front of the receiver; the crouch set accounts for the rifle being tilted against the forward lean.
+ */
+const ADS_ARMS = {
+  stand: { right: [-0.75, -0.975, 0.526, -1.753], left: [-1.758, 0.651, 0.525, -0.653] },
+  crouch: { right: [-0.793, -0.991, 0.536, -1.681], left: [-1.83, 0.563, 0.54, -0.544] },
+} as const;
+
 /** Target pose of the body model. The bot animation eases toward it; hitboxes use it directly. */
 export function computeBodyPose(i: BodyPoseInput, out?: BodyPose): BodyPose {
   const swingAmp = i.sprinting ? 0.68 : 0.44;
@@ -203,23 +213,26 @@ export function computeBodyPose(i: BodyPoseInput, out?: BodyPose): BodyPose {
     p.rifleRx = 0.22;
   }
 
-  // Aiming down sights (standing / crouching): stock to the shoulder, cheek on the stock, support arm forward.
+  // Aiming down sights (standing / crouching): rifle shouldered at cheek height and held level (the crouch lean
+  // is cancelled out), head down on the stock, right hand on the grip with the elbow out, left hand under the
+  // front of the receiver. Arm angles are solved so the hands land on the rifle (see ADS_ARMS).
   const ads = i.stance === 'prone' || i.sprinting ? 0 : Math.max(0, Math.min(1, i.ads ?? 0));
   if (ads > 0) {
     const mix = (a: number, b: number) => a + (b - a) * ads;
-    p.rifleX = mix(p.rifleX, 0.05);
-    p.rifleY = mix(p.rifleY, 0.5);
-    p.rifleZ = mix(p.rifleZ, 0.16);
-    p.rifleRx = mix(p.rifleRx, 0);
-    p.headRx = mix(p.headRx, p.headRx + 0.16);
-    p.rightArmRx = mix(p.rightArmRx, -0.4);
-    p.rightArmRy = mix(p.rightArmRy, -0.9);
-    p.rightArmRz = mix(p.rightArmRz, 0.2);
-    p.rightForeRx = mix(p.rightForeRx, -2.0);
-    p.leftArmRx = mix(p.leftArmRx, -1.4);
-    p.leftArmRy = mix(p.leftArmRy, 1.2);
-    p.leftArmRz = mix(p.leftArmRz, 0.3);
-    p.leftForeRx = mix(p.leftForeRx, -1.3);
+    const arms = i.stance === 'crouch' ? ADS_ARMS.crouch : ADS_ARMS.stand;
+    p.rifleX = mix(p.rifleX, 0.06);
+    p.rifleY = mix(p.rifleY, 0.6);
+    p.rifleZ = mix(p.rifleZ, 0.24);
+    p.rifleRx = mix(p.rifleRx, -(p.pivotRx + p.upperRx));
+    p.headRx = mix(p.headRx, p.headRx + 0.22);
+    p.rightArmRx = mix(p.rightArmRx, arms.right[0]);
+    p.rightArmRy = mix(p.rightArmRy, arms.right[1]);
+    p.rightArmRz = mix(p.rightArmRz, arms.right[2]);
+    p.rightForeRx = mix(p.rightForeRx, arms.right[3]);
+    p.leftArmRx = mix(p.leftArmRx, arms.left[0]);
+    p.leftArmRy = mix(p.leftArmRy, arms.left[1]);
+    p.leftArmRz = mix(p.leftArmRz, arms.left[2]);
+    p.leftForeRx = mix(p.leftForeRx, arms.left[3]);
   }
 
   // Reloading: rifle canted muzzle-up and lowered, support hand to the pouch, then to the magazine well.

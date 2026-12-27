@@ -1,6 +1,6 @@
 // Multiplayer server end-to-end test against a running dev server (`npm run dev`, default http://127.0.0.1:3000).
-//   npm run build && npx wrangler dev   (in another terminal)
-//   node tests/server.e2e.mjs [baseUrl]
+//   npm run dev   (in another terminal)
+//   npm run test:server   (or: node tests/server.e2e.mjs [baseUrl])
 import assert from 'node:assert/strict';
 
 const BASE = process.argv[2] || process.env.BASE || 'http://127.0.0.1:3000';

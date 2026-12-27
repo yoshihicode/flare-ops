@@ -231,6 +231,85 @@ export interface ViewmodelRig {
   dispose: () => void;
 }
 
+/**
+ * Merge meshes that never move relative to an ancestor into one mesh per material under that ancestor.
+ * `keep` objects (left untouched, subtree included) and anything whose local transform or visibility changes while `states` are applied
+ * (each a function that poses the rig) stay as they are, with their own children handled the same way.
+ * Transforms and visibility are restored afterwards.
+ */
+function mergeStaticParts(
+  roots: THREE.Object3D[],
+  keep: Set<THREE.Object3D>,
+  states: Array<() => void>,
+  track: (g: THREE.BufferGeometry) => THREE.BufferGeometry,
+  /** Objects switched by other code (e.g. per-weapon groups): never merged into their parent. */
+  boundaries: THREE.Object3D[] = []
+): void {
+  const all: THREE.Object3D[] = [];
+  for (const r of roots) r.traverse((o) => all.push(o));
+  const snap = new Map(all.map((o) => [o, { p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone(), v: o.visible }]));
+  const dynamic = new Set<THREE.Object3D>(keep);
+  for (const apply of states) {
+    apply();
+    for (const o of all) {
+      const b = snap.get(o)!;
+      if (o.visible !== b.v || !o.position.equals(b.p) || !o.quaternion.equals(b.q) || !o.scale.equals(b.s)) dynamic.add(o);
+    }
+  }
+  for (const o of all) {
+    const b = snap.get(o)!;
+    o.position.copy(b.p); o.quaternion.copy(b.q); o.scale.copy(b.s); o.visible = b.v;
+    o.updateMatrix();
+  }
+
+  // Containers: the roots and every moving object; each one gets the static meshes hanging below it
+  // (through non-moving, non-container objects) merged under itself.
+  const containers = new Set<THREE.Object3D>([...roots, ...boundaries, ...[...dynamic].filter((o) => !keep.has(o))]);
+  const tmp = new THREE.Matrix4();
+  for (const c of containers) {
+    const buckets = new Map<string, { mat: THREE.Material; mesh: THREE.Mesh; geos: THREE.BufferGeometry[]; srcs: THREE.Mesh[] }>();
+    const walk = (o: THREE.Object3D, m: THREE.Matrix4) => {
+      for (const ch of o.children) {
+        if (containers.has(ch) || keep.has(ch) || !ch.visible) continue;
+        ch.updateMatrix();
+        const cm = tmp.clone().multiplyMatrices(m, ch.matrix);
+        const mesh = ch as THREE.Mesh;
+        if (mesh.isMesh && !(mesh as THREE.InstancedMesh).isInstancedMesh && !Array.isArray(mesh.material) && cm.determinant() > 0) {
+          const g = mesh.geometry;
+          const key = [mesh.material.uuid, mesh.renderOrder, mesh.castShadow, mesh.receiveShadow, g.index ? 'i' : 'n', Object.keys(g.attributes).sort().join(',')].join('|');
+          let b = buckets.get(key);
+          if (!b) buckets.set(key, (b = { mat: mesh.material, mesh, geos: [], srcs: [] }));
+          b.geos.push(g.clone().applyMatrix4(cm));
+          b.srcs.push(mesh);
+        }
+        walk(ch, cm);
+      }
+    };
+    walk(c, new THREE.Matrix4());
+    for (const b of buckets.values()) {
+      if (b.srcs.length < 2) { b.geos.forEach((g) => g.dispose()); continue; }
+      const merged = mergeGeometries(b.geos, false);
+      b.geos.forEach((g) => g.dispose());
+      if (!merged) continue;
+      const out = new THREE.Mesh(track(merged), b.mat);
+      out.castShadow = b.mesh.castShadow;
+      out.receiveShadow = b.mesh.receiveShadow;
+      out.renderOrder = b.mesh.renderOrder;
+      out.frustumCulled = false; // viewmodel always sits in front of the camera
+      c.add(out);
+      for (const src of b.srcs) src.removeFromParent();
+    }
+  }
+  // Drop wrapper groups left empty.
+  const prune = (o: THREE.Object3D): void => {
+    for (const ch of [...o.children]) {
+      prune(ch);
+      if (ch.type === 'Group' && ch.children.length === 0 && !containers.has(ch) && !keep.has(ch)) ch.removeFromParent();
+    }
+  };
+  roots.forEach(prune);
+}
+
 export function createWeaponViewmodels(palette: WireframePalette): ViewmodelRig {
   const root = new THREE.Group();
   const disposableGeos: THREE.BufferGeometry[] = [];
@@ -1033,6 +1112,27 @@ export function createWeaponViewmodels(palette: WireframePalette): ViewmodelRig 
     solveArmIK(rightArmVis, _shR, _wristR, _hintR, 1);
     solveArmIK(leftArmVis, _shL, _wristL, _hintL, -1);
   };
+
+  // Merge parts that never move relative to their parent into one mesh per material (fewer draw calls).
+  // What moves is found by driving every animation once: each weapon, hip / ADS, a whole reload, and the
+  // rig swaying, plus the bipod legs and the muzzle flash, which the engine moves itself.
+  const keep = new Set<THREE.Object3D>([muzzleFlash, muzzleLight, ...lmgBipod]);
+  const states = [] as Array<() => void>;
+  for (const wid of Object.keys(WEAPON_SPECS) as WeaponId[]) {
+    for (const ads of [0, 0.5, 1]) {
+      for (const [rx, ry, px] of [[0, 0, 0], [0.05, -0.04, 0.02], [-0.03, 0.06, -0.03]]) {
+        states.push(() => {
+          root.position.set(px, -px, px * 0.5);
+          root.rotation.set(rx, ry, 0);
+          updateArms(wid, 0, false, ads);
+        });
+        for (let k = 0; k <= 20; k++) states.push(() => updateArms(wid, k / 20, true, ads));
+      }
+    }
+  }
+  mergeStaticParts([root, armsRoot], keep, states, track, [carbineGroup, smgGroup, dmrGroup, shotgunGroup, lmgGroup, pistolGroup]);
+  root.position.set(0, 0, 0);
+  root.rotation.set(0, 0, 0);
 
   return {
     root,
