@@ -1054,7 +1054,9 @@ export class WireframeFpsEngine {
 
   public requestPointerLock(): void {
     try {
-      this.renderer.domElement.requestPointerLock();
+      // rejected without a recent click (a guest when the host starts): the HUD then asks for one
+      const p = this.renderer.domElement.requestPointerLock() as Promise<void> | undefined;
+      p?.catch(() => {});
     } catch {
       // Ignore pointer lock rejection in automated browsers
     }
@@ -1218,6 +1220,8 @@ export class WireframeFpsEngine {
     this.kills = 0;
     this.deaths = 0;
     this.elapsedSec = 0;
+    // poses are stamped with elapsedSec: ones from an earlier match would be taken for the past of this one
+    this.netHistory.clear();
     this.playerLastShotAt = -99;
     this.killFeed = [];
     this.resetPlayerForDeploy();
@@ -7159,15 +7163,21 @@ export class WireframeFpsEngine {
   /** Starts an online match from the room's start message. The host simulates; others draw its snapshots. */
   public startNetMatch(session: NetSession, start: StartMsg, primaryId: PrimaryWeaponId): void {
     const myCid = session.view.you ?? '';
-    const me = start.roster.find((r) => r.cid === myCid);
     const host = start.roster.find((r) => r.host);
+    // The simulation has the host's side as team 0 ("ally"). When the host is on the room's team B, everyone
+    // swaps the two teams for the match, so hits, scores and spawns agree on who is on whose side.
+    const swapTeams = host?.team === 1;
+    const inHostFrame = (list: RosterEntry[]): RosterEntry[] =>
+      swapTeams ? list.map((r) => ({ ...r, team: r.team === 0 ? 1 : 0 })) : list;
+    const startRoster = inHostFrame(start.roster);
+    const me = startRoster.find((r) => r.cid === myCid);
     this.endNetMatch(false);
     this.net = {
       session,
       role: host?.cid === myCid ? 'host' : 'client',
       myCid,
       myTeam: me?.team ?? 0,
-      roster: start.roster,
+      roster: startRoster,
       settings: start.settings,
       sendAccum: 0,
       seq: 0,
@@ -7217,9 +7227,10 @@ export class WireframeFpsEngine {
         if (arr.length > 60) arr.shift();
       },
       onEvent: (from, e) => this.onNetEvent(from, e),
-      onRoster: (roster) => {
+      onRoster: (roomRoster) => {
         const n = this.net;
         if (!n) return;
+        const roster = inHostFrame(roomRoster);
         const joined = roster.filter((r) => !n.roster.some((x) => x.cid === r.cid));
         n.roster = n.roster.filter((r) => roster.some((x) => x.cid === r.cid));
         if (n.role === 'host' && joined.length && (this.mode === 'tdm' || this.mode === 'domination' || this.mode === 'ctf')) {

@@ -6,7 +6,6 @@ import { tx } from '../i18n';
 interface TacticalHudProps {
   hud: HudState;
   showHud: boolean;
-  onRequestLock: () => void;
 }
 
 function formatTime(sec: number): string {
@@ -46,7 +45,7 @@ const WoundSilhouette: React.FC<{ arm: number; leg: number; armorRatio: number }
   );
 };
 
-export const TacticalHud: React.FC<TacticalHudProps> = React.memo(({ hud, showHud: showHudSetting, onRequestLock }) => {
+export const TacticalHud: React.FC<TacticalHudProps> = React.memo(({ hud, showHud: showHudSetting }) => {
   const elim = hud.mode === 'annihilation' ? hud.elimination : null;
   // Spectating after death in elimination: only the spectator info, survivors, clock and score.
   const spectating = elim !== null && elim.spectating !== null;
@@ -59,6 +58,17 @@ export const TacticalHud: React.FC<TacticalHudProps> = React.memo(({ hud, showHu
 
   return (
     <div className="fixed inset-0 pointer-events-none z-20 text-slate-100">
+      {/* Mouse not captured: browsers refuse it without a recent click, which is usual for guests because
+          the host starts the match. The engine captures it on any click, so this lets clicks through. */}
+      {!hud.pointerLocked && hud.phase === 'playing' && (
+        <div role="status" className="click-to-start absolute inset-0 z-10 bg-[#04070d]/45">
+          <div className="absolute top-[62%] left-1/2 -translate-x-1/2 -translate-y-1/2 bg-sky-400 text-slate-950 text-center px-10 py-5 rounded-lg shadow-2xl whitespace-nowrap">
+            <div className="font-display text-3xl font-bold">{tx('クリックして操作開始', 'Click to start playing')}</div>
+            <div className="mt-1 text-sm font-semibold">{tx('画面のどこでもクリックできます', 'Click anywhere on the screen')}</div>
+          </div>
+        </div>
+      )}
+
       {/* Low-Health Progressive Vignette (always visible even when HUD is OFF) */}
       {ownStatus && lowHpSeverity > 0.01 && (
         <div
@@ -499,16 +509,6 @@ export const TacticalHud: React.FC<TacticalHudProps> = React.memo(({ hud, showHu
 
       {/* Center Lower: Interact / Action Progress Prompt */}
       <div className="absolute bottom-36 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2">
-        {!hud.pointerLocked && hud.phase === 'playing' && (
-          <button
-            type="button"
-            onClick={onRequestLock}
-            className="pointer-events-auto bg-sky-500/90 hover:bg-sky-400 text-slate-950 font-semibold text-xs px-4 py-2 rounded-md transition-colors"
-          >
-            {tx('画面をクリックして照準ロックを有効化', 'Click the screen to lock the mouse')}
-          </button>
-        )}
-
         {showHud && hud.interactPrompt && (
           <div className="bg-[#060b14]/90 border border-teal-400/50 text-teal-200 px-4 py-1.5 rounded text-xs font-medium">
             {hud.interactPrompt}

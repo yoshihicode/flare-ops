@@ -17,6 +17,29 @@ declare global {
 
 const SCRIPT_URL = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 
+/** Loading the script and an automatic check must each finish within this. */
+const CHECK_TIMEOUT_MS = 20_000;
+/** Once Cloudflare asks the player to click, give them longer. */
+const INTERACTIVE_TIMEOUT_MS = 120_000;
+const SESSION_REQUEST_TIMEOUT_MS = 15_000;
+
+/** The check did not finish in time (as opposed to being refused). */
+export class BotCheckTimeoutError extends Error {}
+
+/** True while the widget is waiting for the player to click it. */
+let interactive = false;
+const interactiveListeners = new Set<() => void>();
+function setInteractive(v: boolean): void {
+  if (interactive === v) return;
+  interactive = v;
+  for (const fn of interactiveListeners) fn();
+}
+export const isBotCheckInteractive = (): boolean => interactive;
+export function subscribeBotCheck(fn: () => void): () => void {
+  interactiveListeners.add(fn);
+  return () => interactiveListeners.delete(fn);
+}
+
 let siteKey: string | null | undefined; // undefined = not known yet
 let sessionExp = 0;
 let scriptPromise: Promise<void> | null = null;
@@ -44,11 +67,18 @@ function loadScript(): Promise<void> {
       const s = document.createElement('script');
       s.src = SCRIPT_URL;
       s.async = true;
-      s.onload = () => resolve();
-      s.onerror = () => {
+      const fail = (err: Error) => {
+        clearTimeout(timer);
+        s.remove();
         scriptPromise = null;
-        reject(new Error('turnstile-script'));
+        reject(err);
       };
+      const timer = setTimeout(() => fail(new BotCheckTimeoutError('turnstile-script-timeout')), CHECK_TIMEOUT_MS);
+      s.onload = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      s.onerror = () => fail(new Error('turnstile-script'));
       document.head.appendChild(s);
     });
   }
@@ -72,7 +102,10 @@ function getToken(key: string): Promise<string> {
     const ts = window.turnstile!;
     const host = widgetHost();
     let id = '';
+    let timer: ReturnType<typeof setTimeout>;
     const done = (fn: () => void) => {
+      clearTimeout(timer);
+      setInteractive(false);
       try {
         ts.remove(id);
       } catch {
@@ -80,6 +113,8 @@ function getToken(key: string): Promise<string> {
       }
       fn();
     };
+    const timeout = () => done(() => reject(new BotCheckTimeoutError('turnstile-timeout')));
+    timer = setTimeout(timeout, CHECK_TIMEOUT_MS);
     id = ts.render(host, {
       sitekey: key,
       appearance: 'interaction-only',
@@ -87,7 +122,18 @@ function getToken(key: string): Promise<string> {
       callback: (token: string) => done(() => resolve(token)),
       'error-callback': () => done(() => reject(new Error('turnstile'))),
       'expired-callback': () => done(() => reject(new Error('turnstile-expired'))),
-      'timeout-callback': () => done(() => reject(new Error('turnstile-timeout'))),
+      'unsupported-callback': () => done(() => reject(new Error('turnstile-unsupported'))),
+      'timeout-callback': timeout,
+      'before-interactive-callback': () => {
+        clearTimeout(timer);
+        timer = setTimeout(timeout, INTERACTIVE_TIMEOUT_MS);
+        setInteractive(true);
+      },
+      'after-interactive-callback': () => {
+        clearTimeout(timer);
+        timer = setTimeout(timeout, CHECK_TIMEOUT_MS);
+        setInteractive(false);
+      },
     });
   });
 }
@@ -109,6 +155,9 @@ export async function ensureSession(force = false): Promise<void> {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ token }),
       credentials: 'same-origin',
+      signal: AbortSignal.timeout(SESSION_REQUEST_TIMEOUT_MS),
+    }).catch((err: unknown) => {
+      throw err instanceof DOMException && err.name === 'TimeoutError' ? new BotCheckTimeoutError('session-timeout') : err;
     });
     if (!r.ok) throw new Error(r.status === 403 ? 'bot-check-failed' : `session ${r.status}`);
     const out = (await r.json()) as { exp: number | null };

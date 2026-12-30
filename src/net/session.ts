@@ -15,7 +15,7 @@ import {
   type SnapshotMsg,
   type StartMsg,
 } from './protocol';
-import { ensureSession, forgetSession, setTurnstileSiteKey } from './turnstile';
+import { BotCheckTimeoutError, ensureSession, forgetSession, setTurnstileSiteKey } from './turnstile';
 import { tx } from '../i18n';
 
 export type SessionPhase = 'idle' | 'connecting' | 'room' | 'playing' | 'closed';
@@ -45,6 +45,8 @@ export interface GameHandlers {
 }
 
 const API = '/api';
+/** Creating a room, and getting from opening the socket to the room's welcome, must each finish within this. */
+const CONNECT_TIMEOUT_MS = 15_000;
 
 export async function fetchServerConfig(): Promise<ServerConfig> {
   const r = await fetch(`${API}/config`);
@@ -64,13 +66,30 @@ export async function listRooms(): Promise<RoomSummary[]> {
 export class RoomActionError extends Error {}
 
 const BOT_CHECK_TEXT = tx('ボット対策の確認に失敗しました。ページを再読み込みしてもう一度お試しください', 'The bot check failed. Reload the page and try again.');
+const BOT_CHECK_TIMEOUT_TEXT = tx(
+  'ボット対策の確認が時間切れになりました。広告ブロッカーや VPN を切るか、別のブラウザでもう一度お試しください',
+  'The bot check timed out. Turn off ad blockers or VPNs, or try another browser.'
+);
+const CONNECT_TIMEOUT_TEXT = tx(
+  '接続が時間切れになりました。もう一度試すか、別のネットワークでお試しください',
+  'The connection timed out. Try again, or try another network.'
+);
+const botCheckText = (err: unknown) => (err instanceof BotCheckTimeoutError ? BOT_CHECK_TIMEOUT_TEXT : BOT_CHECK_TEXT);
 
 export async function createRoom(settings: RoomSettings, hostName: string, password = ''): Promise<{ id: string; settings: RoomSettings }> {
-  const post = () => fetch(`${API}/rooms`, { method: 'POST', body: JSON.stringify({ settings, hostName, password }), credentials: 'same-origin' });
+  const post = () =>
+    fetch(`${API}/rooms`, {
+      method: 'POST',
+      body: JSON.stringify({ settings, hostName, password }),
+      credentials: 'same-origin',
+      signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+    }).catch((err: unknown) => {
+      throw err instanceof DOMException && err.name === 'TimeoutError' ? new RoomActionError(CONNECT_TIMEOUT_TEXT) : err;
+    });
   try {
     await ensureSession();
-  } catch {
-    throw new RoomActionError(BOT_CHECK_TEXT);
+  } catch (err) {
+    throw new RoomActionError(botCheckText(err));
   }
   let r = await post();
   if (r.status === 401) {
@@ -78,8 +97,8 @@ export async function createRoom(settings: RoomSettings, hostName: string, passw
     forgetSession();
     try {
       await ensureSession(true);
-    } catch {
-      throw new RoomActionError(BOT_CHECK_TEXT);
+    } catch (err) {
+      throw new RoomActionError(botCheckText(err));
     }
     r = await post();
   }
@@ -168,9 +187,9 @@ export class NetSession {
       .then(() => {
         if (attempt === this.connectAttempt) this.openSocket(roomId, name, password);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (attempt !== this.connectAttempt) return;
-        this.set({ phase: 'closed', error: BOT_CHECK_TEXT, errorCode: 'session' });
+        this.set({ phase: 'closed', error: botCheckText(err), errorCode: 'session' });
       });
   }
 
@@ -190,8 +209,8 @@ export class NetSession {
         this.set({ phase: 'connecting', error: null, errorCode: null, notice: null });
         this.openSocket(r.roomId, r.name, r.password);
       })
-      .catch(() => {
-        if (attempt === this.connectAttempt) this.set({ phase: 'closed', error: BOT_CHECK_TEXT, errorCode: 'session' });
+      .catch((err: unknown) => {
+        if (attempt === this.connectAttempt) this.set({ phase: 'closed', error: botCheckText(err), errorCode: 'session' });
       });
   }
 
@@ -200,6 +219,14 @@ export class NetSession {
     const q = `name=${encodeURIComponent(name)}&uid=${encodeURIComponent(browserUid())}` + (password ? `&pw=${encodeURIComponent(password)}` : '');
     const ws = new WebSocket(`${proto}//${location.host}${API}/rooms/${roomId}/ws?${q}`);
     this.ws = ws;
+    const timer = setTimeout(() => {
+      // no welcome yet: drop this socket (its close event is ignored once this.ws moves on)
+      if (this.ws !== ws || this.view.phase !== 'connecting') return;
+      this.ws = null;
+      this.stopPing();
+      ws.close();
+      this.set({ phase: 'closed', error: CONNECT_TIMEOUT_TEXT, errorCode: 'timeout' });
+    }, CONNECT_TIMEOUT_MS);
     ws.addEventListener('open', () => {
       this.sendRaw({ t: 'hello', name, protocol: NET_PROTOCOL_VERSION });
       this.stats = { serverRtt: null, msgsIn: 0, bytesIn: 0, msgsOut: 0, bytesOut: 0 };
@@ -218,6 +245,7 @@ export class NetSession {
       this.handle(m);
     });
     ws.addEventListener('close', () => {
+      clearTimeout(timer);
       if (this.ws !== ws) return;
       this.ws = null;
       this.stopPing();

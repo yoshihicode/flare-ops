@@ -256,10 +256,6 @@ export default function App() {
     engineRef.current?.previewMap(mapId);
   }, []);
 
-  const handleRequestLock = useCallback(() => {
-    engineRef.current?.requestPointerLock();
-  }, []);
-
   const handleDeploy = useCallback((mode: GameMode, mapId: MapId, weaponId: PrimaryWeaponId) => {
     engineRef.current?.updateSettings(settingsRef.current);
     engineRef.current?.startGame(mode, mapId, weaponId);
@@ -303,7 +299,6 @@ export default function App() {
         <TacticalHud
           hud={hud}
           showHud={settings.showHud}
-          onRequestLock={handleRequestLock}
         />
       )}
 

@@ -27,3 +27,14 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+
+/* Wait a moment before asking for a click, so it does not flash while the mouse is being captured. */
+.click-to-start {
+  animation: click-to-start-in 0.15s ease-out 0.4s both;
+}
+
+@keyframes click-to-start-in {
+  from {
+    opacity: 0;
+  }
+}

@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, Users, Bot, Plus, LogOut, Play, Crown, ArrowLeftRight, Lock, UserX, Send } from 'lucide-react';
+import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { LoaderCircle, RefreshCw, Users, Bot, Plus, LogOut, Play, Crown, ArrowLeftRight, Lock, UserX, Send } from 'lucide-react';
 import { MAP_CATALOG, PRIMARY_WEAPON_CATALOG, PrimaryWeaponId } from '../game/types';
 import { NET_JOIN_IN_PROGRESS_MODES, NET_MAPS, NET_MODES, type NetMapId, type NetMode, type RoomSettings, type RoomSummary, type ServerConfig } from '../net/protocol';
 import { NetSession, RoomActionError, createRoom, fetchServerConfig, listRooms, type SessionView } from '../net/session';
+import { isBotCheckInteractive, subscribeBotCheck } from '../net/turnstile';
 import { tx } from '../i18n';
 
 const MODE_LABEL: Record<NetMode, string> = {
@@ -32,6 +33,9 @@ export const MultiplayerPanel: React.FC<Props> = ({ session, view, selectedWeapo
   const [config, setConfig] = useState<ServerConfig | null>(null);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** why creating a room failed (kept apart from loadError, which every list refresh clears) */
+  const [createError, setCreateError] = useState<string | null>(null);
+  const needsClick = useSyncExternalStore(subscribeBotCheck, isBotCheckInteractive);
   const [name, setName] = useState(() => {
     try {
       return localStorage.getItem(NAME_KEY) ?? '';
@@ -82,12 +86,13 @@ export const MultiplayerPanel: React.FC<Props> = ({ session, view, selectedWeapo
 
   const create = async () => {
     setBusy(true);
+    setCreateError(null);
     try {
       const r = await createRoom({ ...draft, name: draft.name.trim() || tx(`${playerName}の部屋`, `${playerName}'s room`) }, playerName, createPw);
       session.connect(r.id, playerName, createPw);
       onPreviewMap(r.settings.map);
     } catch (err) {
-      setLoadError(err instanceof RoomActionError ? err.message : tx('部屋を作成できませんでした', 'Could not create the room'));
+      setCreateError(err instanceof RoomActionError ? err.message : tx('部屋を作成できませんでした', 'Could not create the room'));
     } finally {
       setBusy(false);
     }
@@ -100,6 +105,7 @@ export const MultiplayerPanel: React.FC<Props> = ({ session, view, selectedWeapo
       return;
     }
     setPwFor(null);
+    setCreateError(null);
     session.connect(r.id, playerName, pw);
     onPreviewMap(r.map);
   };
@@ -275,14 +281,32 @@ export const MultiplayerPanel: React.FC<Props> = ({ session, view, selectedWeapo
   }
 
   // ------------------------------------------------------------------ lobby
+  const connecting = view.phase === 'connecting';
+  const waiting = busy || connecting;
   return (
     <div className="space-y-3">
       <div className={panel}>
         <div className={label}>{tx('プレイヤー名', 'Player name')}</div>
         <input className={input} maxLength={16} placeholder="PLAYER" value={name} onChange={(e) => setName(e.target.value)} />
         {loadError && <div className="mt-2 text-xs text-rose-300">{loadError}</div>}
-        {view.error && <div className="mt-2 text-xs text-rose-300">{view.error}</div>}
-        {view.notice && <div className="mt-2 text-xs text-amber-300">{view.notice}</div>}
+        {createError && <div role="alert" className="mt-2 text-xs text-rose-300">{createError}</div>}
+        {!waiting && view.error && <div role="alert" className="mt-2 text-xs text-rose-300">{view.error}</div>}
+        {!waiting && view.notice && <div className="mt-2 text-xs text-amber-300">{view.notice}</div>}
+        {waiting && (
+          <div role="status" className="mt-2 flex items-center gap-2 text-xs text-sky-300">
+            <LoaderCircle className="w-4 h-4 animate-spin shrink-0" />
+            <span className="flex-1">
+              {needsClick
+                ? tx('画面右下に表示された確認を完了してください', 'Complete the check shown at the bottom right of the screen')
+                : connecting
+                  ? tx('部屋に接続中…', 'Connecting to the room…')
+                  : tx('部屋を作成中…', 'Creating the room…')}
+            </span>
+            {connecting && (
+              <button type="button" className={`${btn} bg-slate-800 text-slate-300`} onClick={() => session.close()}>{tx('やめる', 'Cancel')}</button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className={panel}>
@@ -316,7 +340,7 @@ export const MultiplayerPanel: React.FC<Props> = ({ session, view, selectedWeapo
                     <div className="flex items-center gap-1 justify-end"><Users className="w-3 h-3" /> {r.players}/{r.maxPlayers}</div>
                     <div className="flex items-center gap-1 justify-end text-slate-500"><Bot className="w-3 h-3" /> {r.bots}</div>
                   </div>
-                  <button type="button" className={`${btn} bg-sky-500 text-slate-950 hover:bg-sky-400 w-16`} disabled={full || (playing && !canJoinLate) || busy} onClick={() => join(r)}>
+                  <button type="button" className={`${btn} bg-sky-500 text-slate-950 hover:bg-sky-400 w-16`} disabled={full || (playing && !canJoinLate) || waiting} onClick={() => join(r)}>
                     {full ? tx('満員', 'Full') : playing ? (canJoinLate ? tx('途中参加', 'Join in progress') : tx('試合中', 'In match')) : tx('参加', 'Join')}
                   </button>
                   </div>
@@ -329,7 +353,7 @@ export const MultiplayerPanel: React.FC<Props> = ({ session, view, selectedWeapo
                       }}
                     >
                       <input className={input} type="password" maxLength={32} autoFocus placeholder={tx('部屋のパスワード', 'Room password')} value={joinPw} onChange={(e) => setJoinPw(e.target.value)} />
-                      <button type="submit" className={`${btn} bg-sky-500 text-slate-950`} disabled={!joinPw}>{tx('入室', 'Enter')}</button>
+                      <button type="submit" className={`${btn} bg-sky-500 text-slate-950`} disabled={!joinPw || waiting}>{tx('入室', 'Enter')}</button>
                       <button type="button" className={`${btn} bg-slate-800 text-slate-300`} onClick={() => setPwFor(null)}>{tx('やめる', 'Cancel')}</button>
                     </form>
                   )}
@@ -376,7 +400,7 @@ export const MultiplayerPanel: React.FC<Props> = ({ session, view, selectedWeapo
             <input type="range" className="w-full accent-sky-400" min={0} max={config?.maxBotsPerRoom ?? 20} value={draft.bots} onChange={(e) => setDraft({ ...draft, bots: Number(e.target.value) })} />
           </div>
         </div>
-        <button type="button" className={`${btn} mt-3 w-full py-2 text-sm bg-teal-400 text-slate-950 hover:bg-teal-300`} disabled={busy || !config} onClick={create}>
+        <button type="button" className={`${btn} mt-3 w-full py-2 text-sm bg-teal-400 text-slate-950 hover:bg-teal-300`} disabled={waiting || !config} onClick={create}>
           {tx('作成して入室', 'Create and enter')}
         </button>
         {config && (
