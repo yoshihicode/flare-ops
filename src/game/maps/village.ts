@@ -327,7 +327,14 @@ export function buildVillage(ctx: VillageBuildContext): MetroAnchors {
     wallZ(ring.z1 - 0.12, ring.x0, ring.x1, topLevel, pr, P.adobeWall, [], 0.24);
     wallX(ring.x0 + 0.12, ring.z0 + 0.24, ring.z1 - 0.24, topLevel, pr, P.adobeWall, [], 0.24);
     wallX(ring.x1 - 0.12, ring.z0 + 0.24, ring.z1 - 0.24, topLevel, pr, P.adobeWall, [], 0.24);
-    box(ring.x0, ring.x1, topLevel - 0.9, topLevel - 0.3, ring.z0, ring.z1, P.adobeWall, { collide: false }); // corbel under the balcony
+    // corbel under the balcony: a band around the core only (a solid block would show inside the stairwell
+    // as a ceiling over the last flight)
+    const cy0 = topLevel - 0.9;
+    const cy1 = topLevel - 0.3;
+    box(ring.x0, ring.x1, cy0, cy1, ring.z0, core.z0, P.adobeWall, { collide: false });
+    box(ring.x0, ring.x1, cy0, cy1, core.z1, ring.z1, P.adobeWall, { collide: false });
+    box(ring.x0, core.x0, cy0, cy1, core.z0, core.z1, P.adobeWall, { collide: false });
+    box(core.x1, ring.x1, cy0, cy1, core.z0, core.z1, P.adobeWall, { collide: false });
     const cx = (core.x0 + core.x1) / 2;
     const cz = (core.z0 + core.z1) / 2;
     box(cx - 1.6, cx + 1.6, mn.top + 0.3, mn.top + 3.2, cz - 1.6, cz + 1.6, P.adobeWall);
