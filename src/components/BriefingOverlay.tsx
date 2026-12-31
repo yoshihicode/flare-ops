@@ -33,6 +33,8 @@ interface BriefingOverlayProps {
   online?: { host: boolean; onBackToRoom: () => void; onLeave: () => void } | null;
   /** Answer to the "frame rate is low — lower the quality?" suggestion. */
   onAnswerQualityHint: (accept: boolean) => void;
+  /** Pick the primary for the next deploy (respawn / next elimination round), from the pause menu. */
+  onSelectNextPrimary: (weaponId: PrimaryWeaponId) => void;
 }
 
 const QUALITY_HELP: Record<GraphicsQuality, string> = {
@@ -138,6 +140,7 @@ export const BriefingOverlay: React.FC<BriefingOverlayProps> = React.memo(({
   onReturnToMenu,
   online,
   onAnswerQualityHint,
+  onSelectNextPrimary,
 }) => {
   if (hud.phase === 'playing') return null;
 
@@ -229,6 +232,33 @@ export const BriefingOverlay: React.FC<BriefingOverlayProps> = React.memo(({
                 ))}
               </div>
             </div>
+
+            {hud.loadoutChangeable && (
+              <div className="border-t border-slate-800 pt-3">
+                <div className="text-[11px] text-slate-400 mb-1.5">
+                  {tx('次の出撃武器（次の復活・次のラウンドから）', 'Next deploy weapon (from your next respawn or round)')}
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {PRIMARY_WEAPON_CATALOG.map((w, i) => (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => onSelectNextPrimary(w.id)}
+                      title={w.name}
+                      aria-pressed={hud.nextPrimaryWeaponId === w.id}
+                      className={`px-1 py-1.5 text-[11px] rounded border transition-colors cursor-pointer leading-tight ${
+                        hud.nextPrimaryWeaponId === w.id
+                          ? 'bg-sky-500 border-sky-400 text-slate-950 font-semibold'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <span className="block font-mono-tabular opacity-70">[{i + 1}]</span>
+                      {w.shortName}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="border-t border-slate-800 pt-3">
               <div className="text-[11px] text-slate-400 mb-1.5">{tx('作戦ルール (出撃時設定 · 戦闘中変更不可)', 'Rules (set before deploying, fixed during play)')}</div>

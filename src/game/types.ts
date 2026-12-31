@@ -249,6 +249,10 @@ export interface HudState {
   mapId: MapId;
   primaryWeaponId: PrimaryWeaponId;
   primaryShortName: string;
+  /** Primary for the next deploy (respawn / next elimination round). */
+  nextPrimaryWeaponId: PrimaryWeaponId;
+  /** Whether this mode lets the player change primary between lives or rounds. */
+  loadoutChangeable: boolean;
   countdownSec: number;
   goBannerTimer: number;
   respawnTimerSec: number;

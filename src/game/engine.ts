@@ -13,6 +13,7 @@ import {
   PrimaryWeaponId,
   Stance,
   WeaponId,
+  PRIMARY_WEAPON_CATALOG,
 } from './types';
 import { FootstepGait, FootstepSurface, TacticalAudioEngine } from './audio';
 import { GAME_TUNING } from './tuning';
@@ -111,6 +112,7 @@ import {
   ZoneEntity,
   createBotActor,
   setBotRenderLod,
+  setBotWeaponModel,
   releaseBotActor,
   setBotShadow,
   createDefenseCore,
@@ -151,6 +153,11 @@ interface PastPose {
 }
 
 /** How far back a guest's shot may be judged (s): beyond this, the shooter's view is too stale to trust. */
+/** Keys that pick the next primary while down, in PRIMARY_WEAPON_CATALOG order. */
+const LOADOUT_KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'];
+const BOT_WEAPONS: readonly string[] = ['carbine', 'smg', 'dmr', 'shotgun', 'lmg'];
+const isBotWeapon = (w: string): w is BotWeaponId => BOT_WEAPONS.includes(w);
+
 const LAG_COMP_MAX_SEC = 0.3;
 /** How much history the host keeps (s). */
 const LAG_COMP_KEEP_SEC = 0.6;
@@ -471,6 +478,8 @@ export class WireframeFpsEngine {
 
   // Weapon & Recoil State
   private selectedPrimaryId: PrimaryWeaponId = 'carbine';
+  /** Primary for the next deploy (respawn or elimination round); chosen while down or from the pause menu. */
+  private nextPrimaryId: PrimaryWeaponId = 'carbine';
   private activeWeaponId: WeaponId = 'carbine';
   /** Variable-power scope on the DMR: index into SCOPE_ZOOMS (mouse wheel while playing). */
   private scopeZoomIndex = 0;
@@ -873,6 +882,14 @@ export class WireframeFpsEngine {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (isTypingTarget(e.target)) return;
+    // Down or spectating: 1–5 pick the primary for the next deploy
+    if (this.phase === 'playing' && (this.playerDying || this.playerEliminated) && !e.repeat) {
+      const k = LOADOUT_KEYS.indexOf(e.code);
+      if (k >= 0 && k < PRIMARY_WEAPON_CATALOG.length) {
+        this.setNextPrimary(PRIMARY_WEAPON_CATALOG[k].id);
+        return;
+      }
+    }
     if (this.phase !== 'playing' || this.playerDying) return;
     const code = e.code;
     if (this.playerEliminated) {
@@ -1052,6 +1069,22 @@ export class WireframeFpsEngine {
     this.leanTarget = (this.keys['KeyE'] ? 1 : 0) - (this.keys['KeyQ'] ? 1 : 0);
   };
 
+  /** Modes where the primary can be changed between lives or rounds. */
+  private loadoutChangeAllowed(): boolean {
+    return this.mode === 'annihilation' || this.mode === 'tdm' || this.mode === 'domination' || this.mode === 'ctf' || this.mode === 'ffa';
+  }
+
+  /** Choose the primary for the next deploy (respawn, or the next elimination round). */
+  public setNextPrimary(id: PrimaryWeaponId): boolean {
+    if (!this.loadoutChangeAllowed() || !WEAPON_SPECS[id]) return false;
+    if (this.nextPrimaryId !== id) {
+      this.nextPrimaryId = id;
+      this.audio.playDryFire();
+    }
+    this.emitHud();
+    return true;
+  }
+
   public requestPointerLock(): void {
     try {
       // rejected without a recent click (a guest when the host starts): the HUD then asks for one
@@ -1217,6 +1250,7 @@ export class WireframeFpsEngine {
     this.boundsShape = this.worldMap.boundsShape;
 
     this.selectedPrimaryId = primaryId;
+    this.nextPrimaryId = primaryId;
     this.kills = 0;
     this.deaths = 0;
     this.elapsedSec = 0;
@@ -1251,6 +1285,7 @@ export class WireframeFpsEngine {
 
   /** Full health, ammo, grenades and a neutral stance; used at deploy and at every elimination round. */
   private resetPlayerForDeploy(): void {
+    this.selectedPrimaryId = this.nextPrimaryId; // a full kit: the weapons are rebuilt below
     this.hp = 100;
     this.looting = null;
     this.armor = GAME_TUNING.damage.armorDurability;
@@ -5552,6 +5587,18 @@ export class WireframeFpsEngine {
   }
 
   private respawnPlayerAfterCollapse(): void {
+    if (this.nextPrimaryId !== this.selectedPrimaryId) {
+      // a different primary for this life: it comes with a full load, the old one is put away
+      this.selectedPrimaryId = this.nextPrimaryId;
+      this.weapons[this.selectedPrimaryId] = this.createInitialWeapons()[this.selectedPrimaryId];
+      this.activeWeaponId = this.selectedPrimaryId;
+      this.reloading = false;
+      this.reloadTimer = 0;
+      this.fireCooldown = 0;
+      (Object.keys(this.viewmodel.groups) as WeaponId[]).forEach((wid) => {
+        this.viewmodel.groups[wid].visible = wid === this.selectedPrimaryId;
+      });
+    }
     this.hp = 100;
     this.looting = null;
     this.armor = GAME_TUNING.damage.armorDurability;
@@ -7609,12 +7656,14 @@ export class WireframeFpsEngine {
     const n = this.net!;
     let av = n.avatars.get(st.id);
     const localTeam: 'ally' | 'enemy' = st.team === (n.role === 'host' ? 0 : n.myTeam) ? 'ally' : 'enemy';
-    const weapon = (['carbine', 'smg', 'dmr', 'shotgun', 'lmg'].includes(st.w) ? st.w : 'carbine') as BotWeaponId;
-    if (av && (av.team !== localTeam || av.weapon !== weapon)) {
+    // on the pistol (or an unknown id) the soldier keeps showing their primary
+    const weapon: BotWeaponId = isBotWeapon(st.w) ? st.w : (av?.weapon ?? 'carbine');
+    if (av && av.team !== localTeam) {
       releaseBotActor(av);
       n.avatars.delete(st.id);
       av = undefined;
     }
+    if (av && av.weapon !== weapon) setBotWeaponModel(av, weapon, this.palette);
     if (!av) {
       av = createBotActor(st.id, localTeam, new THREE.Vector3(st.x, st.y, st.z), this.palette, weapon);
       av.yaw = st.yaw;
@@ -7693,6 +7742,8 @@ export class WireframeFpsEngine {
       return;
     }
     const st = r.s;
+    // they deployed with another primary: their soldier carries it (others see it through the snapshots)
+    if (st.w !== b.weapon && isBotWeapon(st.w)) setBotWeaponModel(b, st.w, this.palette);
     const far = Math.hypot(st.x - b.position.x, st.z - b.position.z) > 5 || Math.abs(st.y - b.position.y) > 2.5;
     const k = far || performance.now() - r.at > 1500 ? 1 : 1 - Math.exp(-18 * dt);
     const px = b.position.x;
@@ -9399,6 +9450,8 @@ export class WireframeFpsEngine {
       mapId: this.mapId,
       primaryWeaponId: this.selectedPrimaryId,
       primaryShortName: WEAPON_SPECS[this.selectedPrimaryId].shortName,
+      nextPrimaryWeaponId: this.nextPrimaryId,
+      loadoutChangeable: this.loadoutChangeAllowed(),
       countdownSec: this.countdownTimer > 0 ? Math.ceil(this.countdownTimer) : 0,
       goBannerTimer: this.goBannerTimer,
       respawnTimerSec:

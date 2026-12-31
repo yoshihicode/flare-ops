@@ -23,6 +23,8 @@ const INITIAL_HUD: HudState = {
   mapId: 'valley',
   primaryWeaponId: 'carbine',
   primaryShortName: 'VX-416',
+  nextPrimaryWeaponId: 'carbine',
+  loadoutChangeable: false,
   countdownSec: 0,
   goBannerTimer: 0,
   respawnTimerSec: 0,
@@ -179,6 +181,12 @@ export default function App() {
   const session = sessionRef.current;
   const [netView, setNetView] = useState<SessionView>(session.view);
   useEffect(() => session.subscribe(setNetView), [session]);
+  // A primary picked during a match (while down, or in the pause menu) becomes the briefing's choice too,
+  // so a restart or the next match starts with it.
+  const inMatch = hud.phase === 'playing' || hud.phase === 'paused';
+  useEffect(() => {
+    if (inMatch) setSelectedWeapon(hud.nextPrimaryWeaponId);
+  }, [inMatch, hud.nextPrimaryWeaponId]);
   // reload / closed tab: say goodbye right away so the room does not linger in the list
   useEffect(() => {
     const bye = () => session.close();
@@ -416,6 +424,7 @@ export default function App() {
           onSelectMode={setSelectedMode}
           onSelectMap={handleSelectMap}
           onSelectWeapon={setSelectedWeapon}
+          onSelectNextPrimary={(id) => engineRef.current?.setNextPrimary(id)}
           onUpdateSettings={handleUpdateSettings}
           onDeploy={handleDeploy}
           onResume={handleResume}

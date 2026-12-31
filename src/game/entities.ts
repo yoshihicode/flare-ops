@@ -706,12 +706,14 @@ function attachBotLodMeshes(
   bones: Record<BotBone, THREE.Group[]>,
   team: 'ally' | 'enemy',
   palette: WireframePalette,
-  weapon: BotWeaponId
+  weapon: BotWeaponId,
+  /** Reuse this skeleton (same bones) instead of making one: used when only the weapon changes. */
+  reuse?: THREE.Skeleton
 ): { levels: [THREE.Object3D[], THREE.Object3D[], THREE.Object3D[]]; shadowMesh: THREE.Object3D } {
   if (!botFarMaterial) botFarMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0.05 });
   // Any Object3D works as a skeleton bone (only its matrixWorld is read).
   const boneObjs = BOT_SKIN_BONES.map(([bone, i]) => bones[bone][i]) as unknown as THREE.Bone[];
-  const skeleton = new THREE.Skeleton(boneObjs, boneObjs.map(() => new THREE.Matrix4()));
+  const skeleton = reuse ?? new THREE.Skeleton(boneObjs, boneObjs.map(() => new THREE.Matrix4()));
   const levels: [THREE.Object3D[], THREE.Object3D[], THREE.Object3D[]] = [[], [], []];
   for (const detail of [0, 1] as const) {
     for (const mat of BOT_MATS) {
@@ -743,6 +745,26 @@ export function setBotRenderLod(bot: BotActor, level: 0 | 1 | 2): void {
   for (const g of bot.lodGroups[bot.lodLevel]) g.visible = false;
   for (const g of bot.lodGroups[level]) g.visible = true;
   bot.lodLevel = level;
+}
+
+/**
+ * Rebuild a soldier's render meshes for another weapon (a player who deployed with a different one),
+ * keeping its bones, pose, LOD level and shadow state.
+ */
+export function setBotWeaponModel(bot: BotActor, weapon: BotWeaponId, palette: WireframePalette): void {
+  if (bot.weapon === weapon) return;
+  const skeleton = (bot.shadowMesh as THREE.SkinnedMesh).skeleton;
+  const bones = {} as Record<BotBone, THREE.Group[]>;
+  BOT_SKIN_BONES.forEach(([bone, i], k) => {
+    (bones[bone] ??= [])[i] = skeleton.bones[k] as unknown as THREE.Group;
+  });
+  for (const m of [...bot.lodGroups.flat(), bot.shadowMesh]) m.removeFromParent();
+  const { levels, shadowMesh } = attachBotLodMeshes(bot.group, bones, bot.team, palette, weapon, skeleton);
+  levels.forEach((meshes, level) => meshes.forEach((m) => (m.visible = level === bot.lodLevel)));
+  shadowMesh.visible = bot.castsShadow;
+  bot.lodGroups = levels;
+  bot.shadowMesh = shadowMesh;
+  bot.weapon = weapon;
 }
 
 /** Take a bot's model out of the scene and free its skeleton's GPU data (the geometry is shared and kept). */

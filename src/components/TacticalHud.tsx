@@ -1,5 +1,5 @@
 import React from 'react';
-import { GRAPHICS_QUALITY_LABEL, HudState } from '../game/types';
+import { GRAPHICS_QUALITY_LABEL, HudState, PRIMARY_WEAPON_CATALOG } from '../game/types';
 import { Minimap } from './Minimap';
 import { tx } from '../i18n';
 
@@ -44,6 +44,25 @@ const WoundSilhouette: React.FC<{ arm: number; leg: number; armorRatio: number }
     </svg>
   );
 };
+
+/** While down: the primary for the next deploy, picked with 1–5 (also in the pause menu). */
+const NextLoadout: React.FC<{ hud: HudState }> = ({ hud }) => (
+  <div className="mt-2.5 pt-2 border-t border-slate-700/70">
+    <div className="text-[11px] text-slate-400 mb-1">{tx('次の出撃武器 · [1]〜[5] で変更', 'Next deploy weapon · [1]–[5] to change')}</div>
+    <div className="flex gap-1 justify-center">
+      {PRIMARY_WEAPON_CATALOG.map((w, i) => (
+        <span
+          key={w.id}
+          className={`px-2 py-1 rounded text-[11px] font-mono-tabular whitespace-nowrap ${
+            hud.nextPrimaryWeaponId === w.id ? 'bg-sky-500 text-slate-950 font-semibold' : 'bg-slate-800/80 text-slate-400'
+          }`}
+        >
+          {i + 1} {w.shortName}
+        </span>
+      ))}
+    </div>
+  </div>
+);
 
 export const TacticalHud: React.FC<TacticalHudProps> = React.memo(({ hud, showHud: showHudSetting }) => {
   const elim = hud.mode === 'annihilation' ? hud.elimination : null;
@@ -166,6 +185,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = React.memo(({ hud, showHu
               {hud.respawnTimerSec}
               <span className="text-lg text-slate-400 ml-1">s</span>
             </div>
+            {hud.loadoutChangeable && <NextLoadout hud={hud} />}
           </div>
         </div>
       )}
@@ -248,6 +268,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = React.memo(({ hud, showHu
             <div className="text-[11px] text-slate-400 mt-1">
               {tx('左/右クリック・Q/E: 切替', 'Left/right click, Q/E: switch')}
               {elim.canFastForward === false ? '' : elim.fastForward ? tx(' · [Tab] 2倍速中', ' · [Tab] 2x speed on') : tx(' · [Tab] 2倍速', ' · [Tab] 2x speed')}
+              {hud.loadoutChangeable && <NextLoadout hud={hud} />}
             </div>
           </div>
         </div>
@@ -255,6 +276,7 @@ export const TacticalHud: React.FC<TacticalHudProps> = React.memo(({ hud, showHu
       {elim && !elim.spectating && hud.hp <= 0 && !elim.roundBanner && hud.countdownSec === 0 && (
         <div className="absolute bottom-8 left-1/2 -translate-x-1/2 bg-[#060b14]/90 border border-rose-500/40 rounded-md px-5 py-2.5 text-sm text-rose-300">
           {tx('戦闘不能 — 次のラウンドまで待機', 'Down — wait for the next round')}
+          {hud.loadoutChangeable && <NextLoadout hud={hud} />}
         </div>
       )}
 

@@ -46,7 +46,7 @@ The game itself (bots, bullets, hits, rules) runs in the browser of the player w
 
 - 🗺️ 11 maps: a truss-bridge valley, a high-rise citadel, an underground dock and elevated harbor, a metropolis, a 10-floor tower, a 3-floor office complex, a jungle village on stilts, a country town, a desert village, a chemical plant and a subway station, with height differences and indoor/outdoor routes.
 - 🏁 8 modes: Elimination (rounds), Capture the Flag, Domination, Team Deathmatch, Free-for-All, Extraction, Base Defense and Foxhunt.
-- 🔫 Carbine, PDW, marksman rifle (3–6x scope), shotgun, squad automatic weapon (bipod when prone) and pistol. Ammo by magazine, grenades and smoke.
+- 🔫 Carbine, PDW, marksman rifle (3–6x scope), shotgun, squad automatic weapon (bipod when prone) and pistol. Ammo by magazine, grenades and smoke. Pick a different primary for each respawn or round.
 - 🌐 Multiplayer: room list, password-protected rooms, chat, kicking, joining in progress (TDM, Domination, CTF) and bots in empty slots. Team Deathmatch, Elimination, Domination and CTF are supported.
 
 ### 🎮 Controls
@@ -60,6 +60,7 @@ The game itself (bots, bullets, hits, rules) runs in the browser of the player w
 | Vault, small jump | Space |
 | Reload / fire mode | R / B |
 | Switch weapon | 1 / 2 |
+| Next deploy weapon (while down) | 1–5 |
 | Grenade / smoke | G / T |
 | Loot, take a flag, treat a teammate | F |
 | Bandage | H |
